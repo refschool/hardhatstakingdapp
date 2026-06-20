@@ -49,16 +49,24 @@ async function init() {
 }
 
 async function loadDeployment() {
-  try {
-    const response = await fetch("/contracts.json", { cache: "no-store" });
-    if (!response.ok) {
-      throw new Error("contracts.json not found");
+  const candidates = ["/contracts.json", "./contracts.json"];
+
+  for (const url of candidates) {
+    try {
+      const response = await fetch(url, { cache: "no-store" });
+      if (!response.ok) {
+        continue;
+      }
+
+      state.deployment = await response.json();
+      setStatus("Contracts loaded. Connect MetaMask to start.");
+      return;
+    } catch (error) {
+      // Try the next path before failing.
     }
-    state.deployment = await response.json();
-    setStatus("Contracts loaded. Connect MetaMask to start.");
-  } catch (error) {
-    setStatus("Missing frontend/contracts.json. Run the Hardhat deploy script first.", true);
   }
+
+  setStatus("Missing frontend/contracts.json. Run the Hardhat deploy script first.", true);
 }
 
 function wireEvents() {
@@ -95,7 +103,10 @@ async function connectWallet() {
   }
 
   try {
+    elements.connectButton.disabled = true;
+    elements.connectButton.textContent = "Connecting...";
     state.provider = new ethers.BrowserProvider(window.ethereum);
+    await ensureCorrectNetwork();
     await state.provider.send("eth_requestAccounts", []);
     state.signer = await state.provider.getSigner();
     state.account = await state.signer.getAddress();
@@ -112,6 +123,47 @@ async function connectWallet() {
     setStatus("Wallet connected.");
   } catch (error) {
     setStatus(extractError(error), true);
+    elements.connectButton.textContent = "Connect Wallet";
+  } finally {
+    elements.connectButton.disabled = false;
+  }
+}
+
+async function ensureCorrectNetwork() {
+  const expectedChainId = Number(state.deployment.chainId);
+  const currentChainId = Number(await window.ethereum.request({ method: "eth_chainId" }));
+
+  if (currentChainId === expectedChainId) {
+    return;
+  }
+
+  const targetChainIdHex = ethers.toBeHex(expectedChainId);
+
+  try {
+    await window.ethereum.request({
+      method: "wallet_switchEthereumChain",
+      params: [{ chainId: targetChainIdHex }]
+    });
+  } catch (error) {
+    if (error.code !== 4902) {
+      throw new Error(`Wrong network. Switch MetaMask to chain ${expectedChainId}.`);
+    }
+
+    await window.ethereum.request({
+      method: "wallet_addEthereumChain",
+      params: [
+        {
+          chainId: targetChainIdHex,
+          chainName: "Hardhat Localhost",
+          nativeCurrency: {
+            name: "ETH",
+            symbol: "ETH",
+            decimals: 18
+          },
+          rpcUrls: ["http://127.0.0.1:8545"]
+        }
+      ]
+    });
   }
 }
 
@@ -150,7 +202,7 @@ async function refreshData() {
     elements.pendingRewards.textContent = formatToken(pendingRewards);
     elements.totalStaked.textContent = formatToken(totalStaked);
     elements.rewardPool.textContent = formatToken(poolBalance);
-    elements.rewardRate.textContent = `${formatToken(rewardRate, 6)} FORMA`;
+    elements.rewardRate.textContent = formatRate(rewardRate);
     elements.apy.textContent = formatApy(totalStaked, rewardRate);
   } catch (error) {
     setStatus(extractError(error), true);
@@ -173,7 +225,7 @@ async function renderPoolOnly() {
 
     elements.totalStaked.textContent = formatToken(totalStaked);
     elements.rewardPool.textContent = formatToken(poolBalance);
-    elements.rewardRate.textContent = `${formatToken(rewardRate, 6)} FORMA`;
+    elements.rewardRate.textContent = formatRate(rewardRate);
     elements.apy.textContent = formatApy(totalStaked, rewardRate);
   } catch (error) {
     setStatus("Unable to read pool data. Make sure MetaMask points to the deployed network.", true);
@@ -285,7 +337,15 @@ function formatToken(value, maxDecimals = 4) {
   return `${formatted.toLocaleString(undefined, {
     minimumFractionDigits: 0,
     maximumFractionDigits: maxDecimals
-  })} FORMA`;
+  })} YNAV`;
+}
+
+function formatRate(value) {
+  const formatted = Number(ethers.formatEther(value));
+  return `${formatted.toLocaleString(undefined, {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 6
+  })} YNAV`;
 }
 
 function formatApy(totalStaked, rewardRate) {

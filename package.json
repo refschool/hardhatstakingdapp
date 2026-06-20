@@ -1,0 +1,23 @@
+{
+  "name": "staking-dapp",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "node": "hardhat node",
+    "deploy:local": "hardhat run scripts/deploy.js --network localhost",
+    "dev:front": "vite --config frontend/vite.config.js",
+    "build:front": "vite build --config frontend/vite.config.js",
+    "preview:front": "vite preview --config frontend/vite.config.js"
+  },
+  "dependencies": {
+    "@openzeppelin/contracts": "^5.0.2",
+    "ethers": "^6.13.2"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-toolbox": "^5.0.0",
+    "hardhat": "^2.22.10",
+    "vite": "^5.4.8"
+  }
+}

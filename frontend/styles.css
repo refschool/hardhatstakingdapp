@@ -41,6 +41,11 @@ body {
   margin-bottom: 28px;
 }
 
+.header-actions {
+  display: flex;
+  gap: 12px;
+}
+
 .eyebrow {
   margin: 0 0 8px;
   text-transform: uppercase;
@@ -184,6 +189,7 @@ button:hover {
     flex-direction: column;
   }
 
+  .header-actions,
   .stats,
   .wallet-grid,
   .actions {

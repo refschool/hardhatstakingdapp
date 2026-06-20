@@ -17,7 +17,10 @@
             a fixed 10,000 token reward stream over 24 hours.
           </p>
         </div>
-        <button id="connectButton" class="primary-button">Connect Wallet</button>
+        <div class="header-actions">
+          <button id="connectButton" class="primary-button">Connect Wallet</button>
+          <button id="disconnectButton" class="secondary-button">Disconnect</button>
+        </div>
       </header>
 
       <main class="grid">
@@ -81,8 +84,6 @@
 
         <section class="panel action-panel">
           <h2>Manage Position</h2>
-          <label for="unstakeAmount">Amount</label>
-          <input id="unstakeAmount" type="number" min="0" step="0.0001" placeholder="25" />
           <div class="actions">
             <button id="claimButton" class="secondary-button">Claim rewards</button>
             <button id="unstakeButton" class="primary-button">Unstake</button>

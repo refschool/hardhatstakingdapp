@@ -2,6 +2,12 @@ import { ethers } from "ethers";
 
 const REFRESH_INTERVAL_MS = 10000;
 const DISPLAY_TICK_MS = 1000;
+const STORAGE_KEYS = {
+  walletConnected: "ynav.walletConnected",
+  lastAccount: "ynav.lastAccount",
+  lastChainId: "ynav.lastChainId",
+  rewardSnapshot: "ynav.rewardSnapshot"
+};
 
 const state = {
   provider: null,
@@ -21,6 +27,7 @@ const state = {
 
 const elements = {
   connectButton: document.querySelector("#connectButton"),
+  disconnectButton: document.querySelector("#disconnectButton"),
   approveButton: document.querySelector("#approveButton"),
   stakeButton: document.querySelector("#stakeButton"),
   claimButton: document.querySelector("#claimButton"),
@@ -44,6 +51,7 @@ async function init() {
   await loadDeployment();
   wireEvents();
   renderDisconnectedState();
+  await tryAutoReconnect();
   window.setInterval(refreshData, REFRESH_INTERVAL_MS);
   window.setInterval(updateLiveRewardDisplay, DISPLAY_TICK_MS);
 }
@@ -71,6 +79,7 @@ async function loadDeployment() {
 
 function wireEvents() {
   elements.connectButton.addEventListener("click", connectWallet);
+  elements.disconnectButton.addEventListener("click", disconnectWallet);
   elements.approveButton.addEventListener("click", approveTokens);
   elements.stakeButton.addEventListener("click", stakeTokens);
   elements.claimButton.addEventListener("click", claimRewards);
@@ -105,21 +114,8 @@ async function connectWallet() {
   try {
     elements.connectButton.disabled = true;
     elements.connectButton.textContent = "Connecting...";
-    state.provider = new ethers.BrowserProvider(window.ethereum);
-    await ensureCorrectNetwork();
-    await state.provider.send("eth_requestAccounts", []);
-    state.signer = await state.provider.getSigner();
-    state.account = await state.signer.getAddress();
-
-    const network = await state.provider.getNetwork();
-    state.token = new ethers.Contract(state.deployment.token, state.deployment.tokenAbi, state.signer);
-    state.staking = new ethers.Contract(state.deployment.staking, state.deployment.stakingAbi, state.signer);
-
-    elements.walletAddress.textContent = shortenAddress(state.account);
-    elements.networkName.textContent = `${network.name} (${network.chainId})`;
-    elements.connectButton.textContent = "Wallet Connected";
-
-    await refreshData();
+    const accounts = await connectWithWalletRequest();
+    await hydrateConnectedState(accounts[0]);
     setStatus("Wallet connected.");
   } catch (error) {
     setStatus(extractError(error), true);
@@ -167,6 +163,61 @@ async function ensureCorrectNetwork() {
   }
 }
 
+async function connectWithWalletRequest() {
+  state.provider = new ethers.BrowserProvider(window.ethereum);
+  await ensureCorrectNetwork();
+  return state.provider.send("eth_requestAccounts", []);
+}
+
+async function tryAutoReconnect() {
+  if (!window.ethereum || !state.deployment || !wasWalletPreviouslyConnected()) {
+    return;
+  }
+
+  try {
+    state.provider = new ethers.BrowserProvider(window.ethereum);
+    const accounts = await state.provider.send("eth_accounts", []);
+    if (!accounts.length) {
+      clearPersistedWalletState();
+      return;
+    }
+
+    const savedAccount = getSavedAccount();
+    if (savedAccount && savedAccount.toLowerCase() !== accounts[0].toLowerCase()) {
+      clearPersistedWalletState();
+      resetWalletState();
+      setStatus("Wallet changed. Reconnect the wallet you want to use.", true);
+      return;
+    }
+
+    await ensureCorrectNetwork();
+    await hydrateConnectedState(accounts[0]);
+    setStatus("Wallet restored after refresh.");
+  } catch (error) {
+    clearPersistedWalletState();
+    resetWalletState();
+    setStatus("Saved wallet session could not be restored.", true);
+  }
+}
+
+async function hydrateConnectedState(account) {
+  state.signer = await state.provider.getSigner();
+  state.account = account;
+  restoreRewardSnapshot(account);
+
+  const network = await state.provider.getNetwork();
+  state.token = new ethers.Contract(state.deployment.token, state.deployment.tokenAbi, state.signer);
+  state.staking = new ethers.Contract(state.deployment.staking, state.deployment.stakingAbi, state.signer);
+
+  persistWalletState(account, Number(network.chainId));
+
+  elements.walletAddress.textContent = shortenAddress(state.account);
+  elements.networkName.textContent = `${network.name} (${network.chainId})`;
+  elements.connectButton.textContent = "Wallet Connected";
+
+  await refreshData();
+}
+
 async function refreshData() {
   if (!state.deployment) {
     return;
@@ -178,6 +229,7 @@ async function refreshData() {
   }
 
   try {
+    const previousEstimatedRewards = getCurrentEstimatedRewards();
     const [tokenBalance, stakedBalance, pendingRewards, totalStaked, rewardRate, periodFinish, poolBalance] =
       await Promise.all([
         state.token.balanceOf(state.account),
@@ -193,13 +245,14 @@ async function refreshData() {
     state.totalStaked = totalStaked;
     state.rewardRate = rewardRate;
     state.periodFinish = periodFinish;
-    state.pendingBaseRewards = pendingRewards;
-    state.livePendingRewards = pendingRewards;
+    state.pendingBaseRewards = maxBigInt(pendingRewards, previousEstimatedRewards);
+    state.livePendingRewards = state.pendingBaseRewards;
     state.lastSnapshotAt = Date.now();
+    persistRewardSnapshot();
 
     elements.tokenBalance.textContent = formatToken(tokenBalance);
     elements.stakedBalance.textContent = formatToken(stakedBalance);
-    elements.pendingRewards.textContent = formatToken(pendingRewards);
+    elements.pendingRewards.textContent = formatToken(state.pendingBaseRewards);
     elements.totalStaked.textContent = formatToken(totalStaked);
     elements.rewardPool.textContent = formatToken(poolBalance);
     elements.rewardRate.textContent = formatRate(rewardRate);
@@ -237,15 +290,9 @@ function updateLiveRewardDisplay() {
     return;
   }
 
-  const nowSeconds = BigInt(Math.floor(Date.now() / 1000));
-  if (state.periodFinish > 0n && nowSeconds >= state.periodFinish) {
-    elements.pendingRewards.textContent = formatToken(state.pendingBaseRewards);
-    return;
-  }
-
-  const elapsedSeconds = BigInt(Math.floor((Date.now() - state.lastSnapshotAt) / 1000));
-  const extraRewards = (elapsedSeconds * state.rewardRate * state.userStake) / state.totalStaked;
-  const estimatedRewards = state.pendingBaseRewards + extraRewards;
+  const estimatedRewards = getCurrentEstimatedRewards();
+  state.livePendingRewards = estimatedRewards;
+  persistRewardSnapshot();
   elements.pendingRewards.textContent = formatToken(estimatedRewards);
 }
 
@@ -315,6 +362,8 @@ async function claimRewards() {
 }
 
 function renderDisconnectedState() {
+  elements.connectButton.textContent = "Connect Wallet";
+  elements.connectButton.disabled = false;
   elements.walletAddress.textContent = "Not connected";
   elements.networkName.textContent = "-";
   elements.tokenBalance.textContent = "-";
@@ -328,8 +377,112 @@ function resetWalletState() {
   state.account = null;
   state.token = null;
   state.staking = null;
+  state.lastSnapshotAt = 0;
+  state.livePendingRewards = null;
+  state.pendingBaseRewards = null;
+  state.userStake = 0n;
+  state.totalStaked = 0n;
+  state.rewardRate = 0n;
+  state.periodFinish = 0n;
   renderDisconnectedState();
+  clearPersistedWalletState();
   setStatus("Wallet disconnected.");
+}
+
+function disconnectWallet() {
+  resetWalletState();
+  setStatus("DApp session cleared. Revoke the site in Rabby if you want a full wallet-side disconnect.");
+}
+
+function persistWalletState(account, chainId) {
+  localStorage.setItem(STORAGE_KEYS.walletConnected, "true");
+  localStorage.setItem(STORAGE_KEYS.lastAccount, account);
+  localStorage.setItem(STORAGE_KEYS.lastChainId, String(chainId));
+}
+
+function persistRewardSnapshot() {
+  if (!state.account || state.pendingBaseRewards === null) {
+    return;
+  }
+
+  const snapshot = {
+    account: state.account,
+    pendingBaseRewards: state.pendingBaseRewards.toString(),
+    livePendingRewards: (state.livePendingRewards ?? state.pendingBaseRewards).toString(),
+    userStake: state.userStake.toString(),
+    totalStaked: state.totalStaked.toString(),
+    rewardRate: state.rewardRate.toString(),
+    periodFinish: state.periodFinish.toString(),
+    lastSnapshotAt: state.lastSnapshotAt
+  };
+
+  localStorage.setItem(STORAGE_KEYS.rewardSnapshot, JSON.stringify(snapshot));
+}
+
+function wasWalletPreviouslyConnected() {
+  return localStorage.getItem(STORAGE_KEYS.walletConnected) === "true";
+}
+
+function getSavedAccount() {
+  return localStorage.getItem(STORAGE_KEYS.lastAccount);
+}
+
+function clearPersistedWalletState() {
+  localStorage.removeItem(STORAGE_KEYS.walletConnected);
+  localStorage.removeItem(STORAGE_KEYS.lastAccount);
+  localStorage.removeItem(STORAGE_KEYS.lastChainId);
+  localStorage.removeItem(STORAGE_KEYS.rewardSnapshot);
+}
+
+function restoreRewardSnapshot(account) {
+  const rawSnapshot = localStorage.getItem(STORAGE_KEYS.rewardSnapshot);
+  if (!rawSnapshot) {
+    return;
+  }
+
+  try {
+    const snapshot = JSON.parse(rawSnapshot);
+    if (!snapshot.account || snapshot.account.toLowerCase() !== account.toLowerCase()) {
+      return;
+    }
+
+    state.pendingBaseRewards = BigInt(snapshot.pendingBaseRewards ?? "0");
+    state.livePendingRewards = BigInt(snapshot.livePendingRewards ?? snapshot.pendingBaseRewards ?? "0");
+    state.userStake = BigInt(snapshot.userStake ?? "0");
+    state.totalStaked = BigInt(snapshot.totalStaked ?? "0");
+    state.rewardRate = BigInt(snapshot.rewardRate ?? "0");
+    state.periodFinish = BigInt(snapshot.periodFinish ?? "0");
+    state.lastSnapshotAt = Number(snapshot.lastSnapshotAt ?? Date.now());
+
+    if (state.livePendingRewards > 0n) {
+      elements.pendingRewards.textContent = formatToken(state.livePendingRewards);
+    }
+  } catch {
+    localStorage.removeItem(STORAGE_KEYS.rewardSnapshot);
+  }
+}
+
+function getCurrentEstimatedRewards() {
+  if (state.pendingBaseRewards === null) {
+    return 0n;
+  }
+
+  if (state.totalStaked === 0n || state.userStake === 0n) {
+    return state.pendingBaseRewards;
+  }
+
+  const nowSeconds = BigInt(Math.floor(Date.now() / 1000));
+  if (state.periodFinish > 0n && nowSeconds >= state.periodFinish) {
+    return state.pendingBaseRewards;
+  }
+
+  const elapsedSeconds = BigInt(Math.floor((Date.now() - state.lastSnapshotAt) / 1000));
+  const extraRewards = (elapsedSeconds * state.rewardRate * state.userStake) / state.totalStaked;
+  return state.pendingBaseRewards + extraRewards;
+}
+
+function maxBigInt(a, b) {
+  return a > b ? a : b;
 }
 
 function formatToken(value, maxDecimals = 4) {

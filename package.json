@@ -17,6 +17,7 @@
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-toolbox": "^5.0.0",
+    "docx": "^9.7.1",
     "hardhat": "^2.22.10",
     "vite": "^5.4.8"
   }

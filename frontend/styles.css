@@ -131,6 +131,12 @@ strong {
   color: var(--muted);
 }
 
+.inline-help {
+  margin: 0 0 14px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
 .action-panel input {
   width: 100%;
   border: 1px solid var(--line);

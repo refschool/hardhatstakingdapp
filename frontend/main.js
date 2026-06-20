@@ -33,7 +33,6 @@ const elements = {
   claimButton: document.querySelector("#claimButton"),
   unstakeButton: document.querySelector("#unstakeButton"),
   stakeAmount: document.querySelector("#stakeAmount"),
-  unstakeAmount: document.querySelector("#unstakeAmount"),
   walletAddress: document.querySelector("#walletAddress"),
   networkName: document.querySelector("#networkName"),
   tokenBalance: document.querySelector("#tokenBalance"),
@@ -229,7 +228,7 @@ async function refreshData() {
   }
 
   try {
-    const previousEstimatedRewards = getCurrentEstimatedRewards();
+    const previousEstimatedRewards = shouldPreserveRewardEstimate() ? getCurrentEstimatedRewards() : 0n;
     const [tokenBalance, stakedBalance, pendingRewards, totalStaked, rewardRate, periodFinish, poolBalance] =
       await Promise.all([
         state.token.balanceOf(state.account),
@@ -332,18 +331,19 @@ async function stakeTokens() {
 }
 
 async function unstakeTokens() {
-  const amount = parseAmount(elements.unstakeAmount.value);
+  const amount = state.userStake;
   if (amount <= 0n) {
-    setStatus("Enter an unstake amount above zero.", true);
+    setStatus("No staked YNAV available to unstake.", true);
     return;
   }
 
   try {
-    setStatus("Unstake transaction pending...");
+    setStatus(`Unstake transaction pending for ${formatToken(amount)}...`);
     const tx = await state.staking.unstake(amount);
     await tx.wait();
+    resetRewardSnapshot();
     await refreshData();
-    setStatus("Unstake confirmed.");
+    setStatus("Full unstake confirmed.");
   } catch (error) {
     setStatus(extractError(error), true);
   }
@@ -354,6 +354,7 @@ async function claimRewards() {
     setStatus("Claim transaction pending...");
     const tx = await state.staking.claimReward();
     await tx.wait();
+    resetRewardSnapshot();
     await refreshData();
     setStatus("Rewards claimed.");
   } catch (error) {
@@ -434,6 +435,13 @@ function clearPersistedWalletState() {
   localStorage.removeItem(STORAGE_KEYS.rewardSnapshot);
 }
 
+function resetRewardSnapshot() {
+  state.pendingBaseRewards = 0n;
+  state.livePendingRewards = 0n;
+  state.lastSnapshotAt = Date.now();
+  localStorage.removeItem(STORAGE_KEYS.rewardSnapshot);
+}
+
 function restoreRewardSnapshot(account) {
   const rawSnapshot = localStorage.getItem(STORAGE_KEYS.rewardSnapshot);
   if (!rawSnapshot) {
@@ -483,6 +491,10 @@ function getCurrentEstimatedRewards() {
 
 function maxBigInt(a, b) {
   return a > b ? a : b;
+}
+
+function shouldPreserveRewardEstimate() {
+  return state.pendingBaseRewards !== null && state.pendingBaseRewards > 0n;
 }
 
 function formatToken(value, maxDecimals = 4) {
